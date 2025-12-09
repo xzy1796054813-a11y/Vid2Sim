@@ -170,6 +170,7 @@ async def save_results(
 def process_batch(args, cam_batch, all_cams, pts, model_path, device):
     # Initialize the pipeline inside the process
     pipe = pipeline(task="depth-estimation", model=model_path, device=device)
+    
     results = []
     for cam in cam_batch:
         pred_dis, sfm_depth = process_image(args, cam, pts, pipe, device)

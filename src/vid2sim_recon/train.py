@@ -21,7 +21,8 @@ from tqdm import tqdm
 from utils.image_utils import psnr
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
-from fused_ssim import fused_ssim
+# from fused_ssim import fused_ssim
+from pytorch_msssim import ssim
 
 try:
     from torch.utils.tensorboard import SummaryWriter
@@ -106,8 +107,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         gt_image = gt_image * gt_mask
 
         Ll1 = l1_loss(image, gt_image)
-        ssim_val = fused_ssim(image.unsqueeze(0).float(), gt_image.unsqueeze(0).float())
+            # ssim_val = fused_ssim(image.unsqueeze(0).float(), gt_image.unsqueeze(0).float())
+            # loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_val)
+        ssim_val = ssim(image.unsqueeze(0).float(), gt_image.unsqueeze(0).float(), data_range=1.0)
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_val)
+
+
 
         if visibility_filter.sum() > 0:
             scale = gaussians.get_scaling[visibility_filter]
@@ -121,19 +126,37 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             #     gt_mask = gt_mask * conf_map
 
             gt_inv_depth = (viewpoint_cam.gt_depth.to("cuda")).float()
-            gt_depth = 1.0 / (gt_inv_depth + 1e-9)
-            gt_depth = torch.clip(gt_depth, 0.0, 150.0)
-            depth = torch.clip(depth, 0.0, 150.0)
-            depth = depth.squeeze(0)
-            inv_depth = 1.0 / (depth + 1e-9)
-            inf_depth_mask = gt_inv_depth!=0
-
+            gt_depth = torch.clip(1.0 / (gt_inv_depth + 1e-9), 0.0, 150.0)
+            depth = torch.clip(depth.squeeze(0), 0.0, 150.0)
             gt_normal = render_normal(viewpoint_cam, gt_depth)
-            gt_mask = gt_mask.float()
 
-            depth_loss = patch_based_ncc_loss(inv_depth, gt_inv_depth, gt_mask)
-            normal_loss = angular_loss(normals, gt_normal, gt_mask*inf_depth_mask)
-            geo_consistency_loss = geo_consist_loss(normals, gt_depth, gt_mask*inf_depth_mask)
+            gt_mask = gt_mask.float()
+            inf_depth_mask = gt_inv_depth != 0
+
+            # Align geo supervision inputs since GT depth resolution can differ from RGB
+            geom_H = min(depth.shape[-2], gt_inv_depth.shape[-2], gt_mask.shape[-2], normals.shape[-2], gt_normal.shape[-2])
+            geom_W = min(depth.shape[-1], gt_inv_depth.shape[-1], gt_mask.shape[-1], normals.shape[-1], gt_normal.shape[-1])
+
+            def crop_hw(t):
+                if t.dim() == 3:
+                    return t[:, -geom_H:, -geom_W:]
+                return t[-geom_H:, -geom_W:]
+
+            depth = crop_hw(depth)
+            normals = crop_hw(normals)
+            gt_inv_depth = crop_hw(gt_inv_depth)
+            gt_depth = crop_hw(gt_depth)
+            gt_normal = crop_hw(gt_normal)
+            gt_mask = crop_hw(gt_mask)
+            inf_depth_mask = crop_hw(inf_depth_mask)
+
+            inv_depth = 1.0 / (depth + 1e-9)
+            combined_mask = (gt_mask * inf_depth_mask).float()
+
+            depth_loss = patch_based_ncc_loss(inv_depth, gt_inv_depth, combined_mask)
+            normal_loss = angular_loss(normals, gt_normal, combined_mask)
+            geo_consistency_loss = geo_consist_loss(normals, gt_depth, combined_mask)
+
 
             loss += depth_loss_weight(iteration) * depth_loss
             loss += normal_loss_weight(iteration) * normal_loss

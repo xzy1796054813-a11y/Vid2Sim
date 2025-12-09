@@ -1,29 +1,36 @@
-*.pyc
+# IDE
 .vscode
-output
+
+# Python bytecode/cache
+*.pyc
+__pycache__/
+**/__pycache__/
+
+# Build artifacts and Python packaging
 build
+*.egg
+*.egg-info/
+*.zip
 diff_rasterization/diff_rast.egg-info
 diff_rasterization/dist
-data/
-tensorboard_3d
-**/__pycache__/
-events.out*
+
+# Project data, outputs, and logs
 data/
 data
 ckpt
 ckpts/
 checkpoints/
+tensorboard_3d
+events.out*
 release
 visualize
-data/
-output/
-*.egg-info/
 exps/
 logs/
+output
+output/
 outputs/
-__pycache__/
-*.pyc
-*.zip
-*.egg-info/
-*.egg
-checkpoints/
+output*/
+
+# Generated inputs/checkpoints
+[Ii]nput_photoes*/
+submodules/checkpoint/

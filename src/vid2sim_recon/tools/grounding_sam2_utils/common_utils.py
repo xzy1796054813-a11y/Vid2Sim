@@ -52,6 +52,10 @@ class CommonUtils:
             if len(all_object_masks) == 0:
                 output_image_path = os.path.join(output_path, raw_image_name)
                 cv2.imwrite(output_image_path, image)
+                # Save a binary mask even when nothing is detected so downstream
+                # video generation always finds frames to stitch.
+                binary_mask = (mask==0).astype(np.uint8)*255
+                cv2.imwrite(os.path.join(result_path, raw_image_name.split(".")[0]+".png"), binary_mask)
                 continue
             # get n masks: (n, h, w)
             all_object_masks = np.concatenate(all_object_masks, axis=0)

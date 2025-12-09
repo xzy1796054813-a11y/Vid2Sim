@@ -21,18 +21,26 @@ port = 6009
 conn = None
 addr = None
 
-listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+except PermissionError:
+    # Sandbox environments may forbid opening sockets; fall back to a disabled viewer.
+    listener = None
 
 def init(wish_host, wish_port):
     global host, port, listener
     host = wish_host
     port = wish_port
+    if listener is None:
+        return
     listener.bind((host, port))
     listener.listen()
     listener.settimeout(0)
 
 def try_connect():
     global conn, addr, listener
+    if listener is None:
+        return
     try:
         conn, addr = listener.accept()
         print(f"\nConnected by {addr}")

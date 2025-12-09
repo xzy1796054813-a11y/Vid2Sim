@@ -113,62 +113,173 @@ def ncc_loss(pred, gt, mask):
     # Return NCC loss
     return 1.0 - ncc
 
+# def patch_based_ncc_loss(pred, gt, mask, patch_size=3, stride=1):
+#     H, W = pred.shape
+#     # Add batch and channel dimensions: (1, 1, H, W)
+#     pred = pred * mask 
+#     gt = gt * mask
+
+#     pred = pred.float().unsqueeze(0).unsqueeze(0)
+#     gt = gt.float().unsqueeze(0).unsqueeze(0)
+#     mask = mask.float().unsqueeze(0).unsqueeze(0)
+
+#     unfold = torch.nn.Unfold(kernel_size=patch_size, padding=patch_size // 2, stride=stride)
+#     pred_patches = unfold(pred)[0].permute(1,0)  # Shape: (1, K*K, h*w)
+#     gt_patches = unfold(gt)[0].permute(1,0)      # Shape: (1, K*K, h*w)
+
+#     # Subtract the mean from predictions and ground truth
+#     pred_centered = pred_patches - pred_patches.mean()
+#     gt_centered = gt_patches - gt_patches.mean()
+
+#     # Calculate standard deviations of centered predictions and ground truth
+#     pred_std = torch.sqrt(torch.mean(pred_centered ** 2, dim=1))
+#     gt_std = torch.sqrt(torch.mean(gt_centered ** 2, dim=1))
+
+#     # Calculate the NCC
+#     ncc = torch.sum(pred_centered * gt_centered, dim=1) / (pred_std * gt_std + 1e-5)
+#     ncc_loss = 1 - (ncc / patch_size**2)
+#     return ncc_loss.mean()
+
 def patch_based_ncc_loss(pred, gt, mask, patch_size=3, stride=1):
-    H, W = pred.shape
-    # Add batch and channel dimensions: (1, 1, H, W)
-    pred = pred * mask 
+    """
+    pred, gt, mask: shape (H, W)
+    """
+    pred = pred.float()
+    gt = gt.float()
+    mask = mask.float()
+
+    # ---------- 自动对齐尺寸 ----------
+    H = min(pred.shape[-2], gt.shape[-2], mask.shape[-2])
+    W = min(pred.shape[-1], gt.shape[-1], mask.shape[-1])
+
+    pred = pred[-H:, -W:]
+    gt = gt[-H:, -W:]
+    mask = mask[-H:, -W:]
+
+    # ---------- 应用 mask ----------
+    pred = pred * mask
     gt = gt * mask
 
-    pred = pred.float().unsqueeze(0).unsqueeze(0)
-    gt = gt.float().unsqueeze(0).unsqueeze(0)
-    mask = mask.float().unsqueeze(0).unsqueeze(0)
+    # Add channel dims
+    pred = pred.unsqueeze(0).unsqueeze(0)
+    gt = gt.unsqueeze(0).unsqueeze(0)
 
-    unfold = torch.nn.Unfold(kernel_size=patch_size, padding=patch_size // 2, stride=stride)
-    pred_patches = unfold(pred)[0].permute(1,0)  # Shape: (1, K*K, h*w)
-    gt_patches = unfold(gt)[0].permute(1,0)      # Shape: (1, K*K, h*w)
+    unfold = torch.nn.Unfold(kernel_size=patch_size, padding=patch_size//2, stride=stride)
+    pred_p = unfold(pred)[0].permute(1, 0)
+    gt_p = unfold(gt)[0].permute(1, 0)
 
-    # Subtract the mean from predictions and ground truth
-    pred_centered = pred_patches - pred_patches.mean()
-    gt_centered = gt_patches - gt_patches.mean()
+    pred_centered = pred_p - pred_p.mean(dim=1, keepdim=True)
+    gt_centered = gt_p - gt_p.mean(dim=1, keepdim=True)
 
-    # Calculate standard deviations of centered predictions and ground truth
-    pred_std = torch.sqrt(torch.mean(pred_centered ** 2, dim=1))
-    gt_std = torch.sqrt(torch.mean(gt_centered ** 2, dim=1))
+    pred_std = torch.sqrt((pred_centered**2).mean(dim=1).clamp(min=1e-6))
+    gt_std = torch.sqrt((gt_centered**2).mean(dim=1).clamp(min=1e-6))
 
-    # Calculate the NCC
-    ncc = torch.sum(pred_centered * gt_centered, dim=1) / (pred_std * gt_std + 1e-5)
-    ncc_loss = 1 - (ncc / patch_size**2)
-    return ncc_loss.mean()
+    ncc = (pred_centered * gt_centered).mean(dim=1) / (pred_std * gt_std + 1e-6)
+
+    return (1 - ncc).mean()
 
 
-def angular_loss(pred_normals, gt_normals, mask=None):
-    """
-    Computes the angular loss between predicted and ground truth normals.
+# def angular_loss(pred_normals, gt_normals, mask=None):
+#     """
+#     Computes the angular loss between predicted and ground truth normals.
     
-    Args:
-        pred_normals (torch.Tensor): Predicted normals of shape (3, H, W).
-        gt_normals (torch.Tensor): Ground truth normals of shape (3, H, W).
-        mask (torch.Tensor, optional): Binary mask of shape (H, W). Defaults to None.
+#     Args:
+#         pred_normals (torch.Tensor): Predicted normals of shape (3, H, W).
+#         gt_normals (torch.Tensor): Ground truth normals of shape (3, H, W).
+#         mask (torch.Tensor, optional): Binary mask of shape (H, W). Defaults to None.
     
-    Returns:
-        torch.Tensor: Scalar loss value.
+#     Returns:
+#         torch.Tensor: Scalar loss value.
+#     """
+#     pred_normals = F.normalize(pred_normals, p=2, dim=0)
+#     gt_normals = F.normalize(gt_normals, p=2, dim=0)
+
+#     cosine_similarity = torch.sum(pred_normals * gt_normals, dim=0)  # Shape: (H, W)
+#     cosine_similarity = torch.clamp(cosine_similarity, -1.0, 1.0)
+#     loss = 1 - cosine_similarity  # Shape: (H, W)
+    
+#     if mask is not None:
+#         loss = loss * mask  # Apply mask to the loss
+    
+#     if mask is not None:
+#         loss = loss.sum() / (mask.sum() + 1e-8)
+#     else:
+#         loss = loss.mean()
+    
+#     return loss
+
+def angular_loss(pred_normals, gt_normals, mask):
     """
+    pred_normals: (3, H, W)
+    gt_normals:   (3, H, W)
+    mask: (H, W) or tuple(mask1, mask2)
+    """
+
+    # ----------------------
+    #  1. 处理 tuple mask
+    # ----------------------
+    if isinstance(mask, (tuple, list)):
+        m1, m2 = mask
+
+        # 自动对齐 mask 尺寸
+        H = min(m1.shape[-2], m2.shape[-2], pred_normals.shape[-2], gt_normals.shape[-2])
+        W = min(m1.shape[-1], m2.shape[-1], pred_normals.shape[-1], gt_normals.shape[-1])
+
+        m1 = m1[-H:, -W:]
+        m2 = m2[-H:, -W:]
+
+        merged_mask = (m1 * m2).float()
+
+        # 对齐 normals
+        pred_normals = pred_normals[:, -H:, -W:]
+        gt_normals   = gt_normals[:, -H:, -W:]
+
+    else:
+        # 单 mask 情况
+        merged_mask = mask.float()
+
+        H = min(merged_mask.shape[-2], pred_normals.shape[-2], gt_normals.shape[-2])
+        W = min(merged_mask.shape[-1], pred_normals.shape[-1], gt_normals.shape[-1])
+
+        merged_mask = merged_mask[-H:, -W:]
+        pred_normals = pred_normals[:, -H:, -W:]
+        gt_normals   = gt_normals[:, -H:, -W:]
+
+    # ----------------------
+    #  2. normalize normals
+    # ----------------------
+    pred_normals = F.normalize(pred_normals, p=2, dim=0)
+    gt_normals   = F.normalize(gt_normals, p=2, dim=0)
+
+    # ----------------------
+    #  3. Compute angular loss
+    # ----------------------
+    cos_sim = (pred_normals * gt_normals).sum(dim=0).clamp(-1, 1)
+    loss = 1 - cos_sim
+
+    # ----------------------
+    #  4. Masked mean
+    # ----------------------
+    return (loss * merged_mask).sum() / (merged_mask.sum() + 1e-6)
+
+
+
+    # ------- 2. Normalize normals -------
     pred_normals = F.normalize(pred_normals, p=2, dim=0)
     gt_normals = F.normalize(gt_normals, p=2, dim=0)
 
-    cosine_similarity = torch.sum(pred_normals * gt_normals, dim=0)  # Shape: (H, W)
+    # ------- 3. Cosine similarity -------
+    cosine_similarity = torch.sum(pred_normals * gt_normals, dim=0)
     cosine_similarity = torch.clamp(cosine_similarity, -1.0, 1.0)
-    loss = 1 - cosine_similarity  # Shape: (H, W)
-    
+
+    loss = 1 - cosine_similarity  # (H, W)
+
+    # ------- 4. Masked reduction -------
     if mask is not None:
-        loss = loss * mask  # Apply mask to the loss
-    
-    if mask is not None:
-        loss = loss.sum() / (mask.sum() + 1e-8)
+        loss = loss * mask
+        return loss.sum() / (mask.sum() + 1e-6)
     else:
-        loss = loss.mean()
-    
-    return loss
+        return loss.mean()
 
 def shift_right(pred_normals):
     pred_normals_right = F.pad(pred_normals[:, :, :-1], (1, 0), mode='replicate')  # (3, H, W)
@@ -178,41 +289,82 @@ def shift_down(pred_normals):
     pred_normals_down = F.pad(pred_normals[:, :-1, :], (0, 0, 1, 0), mode='replicate')  # (3, H, W)
     return pred_normals_down
 
-def geo_consist_loss(pred_normals, depth, mask=None):
-    pred_normals = F.normalize(pred_normals, p=2, dim=0)
-    sobel_x = torch.tensor([[-1, 0, 1],
-                            [-2, 0, 2],
-                            [-1, 0, 1]], dtype=torch.float32, device=depth.device).unsqueeze(0).unsqueeze(0)
-    sobel_y = torch.tensor([[-1, -2, -1],
-                            [ 0,  0,  0],
-                            [ 1,  2,  1]], dtype=torch.float32, device=depth.device).unsqueeze(0).unsqueeze(0)
-    depth = depth.unsqueeze(0).unsqueeze(0)
+# def geo_consist_loss(pred_normals, depth, mask=None):
+#     pred_normals = F.normalize(pred_normals, p=2, dim=0)
+#     sobel_x = torch.tensor([[-1, 0, 1],
+#                             [-2, 0, 2],
+#                             [-1, 0, 1]], dtype=torch.float32, device=depth.device).unsqueeze(0).unsqueeze(0)
+#     sobel_y = torch.tensor([[-1, -2, -1],
+#                             [ 0,  0,  0],
+#                             [ 1,  2,  1]], dtype=torch.float32, device=depth.device).unsqueeze(0).unsqueeze(0)
+#     depth = depth.unsqueeze(0).unsqueeze(0)
     
-    grad_x = F.conv2d(depth, sobel_x, padding=1)
-    grad_y = F.conv2d(depth, sobel_y, padding=1)
-    grad_magnitude = torch.sqrt(grad_x ** 2 + grad_y ** 2)
+#     grad_x = F.conv2d(depth, sobel_x, padding=1)
+#     grad_y = F.conv2d(depth, sobel_y, padding=1)
+#     grad_magnitude = torch.sqrt(grad_x ** 2 + grad_y ** 2)
     
-    epsilon = 1e-6 
-    grad_min = grad_magnitude.min()
-    grad_max = grad_magnitude.max()
-    grad_magnitude_normalized = 1.0 - (grad_magnitude - grad_min) / (grad_max - grad_min + epsilon)
-    grad_magnitude_normalized = grad_magnitude_normalized.squeeze(0).squeeze(0)  # Shape: (H, W)
+#     epsilon = 1e-6 
+#     grad_min = grad_magnitude.min()
+#     grad_max = grad_magnitude.max()
+#     grad_magnitude_normalized = 1.0 - (grad_magnitude - grad_min) / (grad_max - grad_min + epsilon)
+#     grad_magnitude_normalized = grad_magnitude_normalized.squeeze(0).squeeze(0)  # Shape: (H, W)
     
-    if mask is not None:
-        grad_magnitude_normalized = grad_magnitude_normalized * mask  # Shape: (H, W)
+#     if mask is not None:
+#         grad_magnitude_normalized = grad_magnitude_normalized * mask  # Shape: (H, W)
    
-    pred_normals_right = shift_right(pred_normals)
-    pred_normals_down = shift_down(pred_normals)
-    dot_right = torch.sum(pred_normals * pred_normals_right, dim=0)
-    dot_down = torch.sum(pred_normals * pred_normals_down, dim=0)
+#     pred_normals_right = shift_right(pred_normals)
+#     pred_normals_down = shift_down(pred_normals)
+#     dot_right = torch.sum(pred_normals * pred_normals_right, dim=0)
+#     dot_down = torch.sum(pred_normals * pred_normals_down, dim=0)
     
-    dot_right = torch.clamp(dot_right, -1.0, 1.0)
-    dot_down = torch.clamp(dot_down, -1.0, 1.0)
+#     dot_right = torch.clamp(dot_right, -1.0, 1.0)
+#     dot_down = torch.clamp(dot_down, -1.0, 1.0)
     
-    angle_right = 1 - dot_right  # Shape: (H, W)
-    angle_down = 1 - dot_down    # Shape: (H, W)
-    angle_loss = (angle_right + angle_down) / 2.0  # Shape: (H, W)
-    weighted_loss = angle_loss * grad_magnitude_normalized  # Shape: (H, W)
-    loss = weighted_loss.sum() / (grad_magnitude_normalized.sum() + epsilon)
+#     angle_right = 1 - dot_right  # Shape: (H, W)
+#     angle_down = 1 - dot_down    # Shape: (H, W)
+#     angle_loss = (angle_right + angle_down) / 2.0  # Shape: (H, W)
+#     weighted_loss = angle_loss * grad_magnitude_normalized  # Shape: (H, W)
+#     loss = weighted_loss.sum() / (grad_magnitude_normalized.sum() + epsilon)
     
-    return loss
+#     return loss
+def geo_consist_loss(pred_normals, depth, mask=None):
+    # pred_normals: (3,H,W)
+    # depth: (H,W)
+
+    # ---------- 自动对齐尺寸 ----------
+    H = min(pred_normals.shape[-2], depth.shape[-2],
+            mask.shape[-2] if mask is not None else pred_normals.shape[-2])
+
+    W = min(pred_normals.shape[-1], depth.shape[-1],
+            mask.shape[-1] if mask is not None else pred_normals.shape[-1])
+
+    pred_normals = pred_normals[:, -H:, -W:]
+    depth = depth[-H:, -W:]
+    if mask is not None:
+        mask = mask[-H:, -W:]
+
+    # continue with your original implementation
+    pred_normals = F.normalize(pred_normals, p=2, dim=0)
+    sobel_x = torch.tensor([[-1, 0, 1],[-2, 0, 2],[-1, 0, 1]], device=depth.device, dtype=torch.float32).unsqueeze(0).unsqueeze(0)
+    sobel_y = torch.tensor([[-1,-2,-1],[0,0,0],[1,2,1]], device=depth.device, dtype=torch.float32).unsqueeze(0).unsqueeze(0)
+
+    depth2 = depth.unsqueeze(0).unsqueeze(0)
+    grad_x = F.conv2d(depth2, sobel_x, padding=1)
+    grad_y = F.conv2d(depth2, sobel_y, padding=1)
+    grad = torch.sqrt(grad_x**2 + grad_y**2)[0,0]
+
+    grad_norm = 1 - (grad - grad.min()) / (grad.max() - grad.min() + 1e-6)
+
+    if mask is not None:
+        grad_norm = grad_norm * mask
+
+    right = F.pad(pred_normals[:, :, :-1], (1,0))
+    down  = F.pad(pred_normals[:, :-1, :], (0,0,1,0))
+
+    ang = 1 - ((pred_normals*right).sum(0).clamp(-1,1))
+    ang2 = 1 - ((pred_normals*down).sum(0).clamp(-1,1))
+
+    loss = (ang + ang2)/2
+    loss = loss * grad_norm
+
+    return loss.sum() / (grad_norm.sum() + 1e-6)
